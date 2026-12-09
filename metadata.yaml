@@ -1,0 +1,7 @@
+name: astrbot_plugin_LL_Notes
+display_name: 生活宝石匣
+desc: 全能个人与伴生手账笔记本：随手记、日记、清单待办心愿、纪念日倒数日、自定义小本子、正文修订留痕、工作区与网页附件、悄悄话带锁暗格（可选接入生命中枢）。
+version: v1.1.0
+author: Shnmg33
+repo: https://github.com/Shnmg33/astrbot_plugin_LL_Notes
+astrbot_version: ">=4.16.0,<5.0.0"

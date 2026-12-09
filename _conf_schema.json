@@ -1,0 +1,128 @@
+{
+  "auto_write_enabled": {
+    "description": "允许通过模型工具自主写入与整理生活宝石匣",
+    "type": "bool",
+    "default": true,
+    "hint": "关闭后，模型仅可查阅；/宝石匣 存 与网页端手动管理仍可用。"
+  },
+  "auto_write_cooldown_seconds": {
+    "description": "每个会话的模型自主写入冷却时间（秒）",
+    "type": "int",
+    "default": 45,
+    "hint": "设为 0 表示无冷却；明确要求记录、更新打勾和手动命令不受此限制。"
+  },
+  "auto_write_daily_limit": {
+    "description": "每个会话每天最多模型自主写入次数",
+    "type": "int",
+    "default": 40
+  },
+  "timezone": {
+    "description": "日记、倒数日与每日限额使用的 IANA 时区",
+    "type": "string",
+    "default": "Asia/Shanghai",
+    "hint": "例如 Asia/Shanghai 或 Etc/UTC。"
+  },
+  "max_attachment_mb": {
+    "description": "单个附件最大大小（MiB）",
+    "type": "int",
+    "default": 10
+  },
+  "max_attachments_per_write": {
+    "description": "每次记录最多保存几个附件（最多 32）",
+    "type": "int",
+    "default": 8
+  },
+  "total_attachment_mb": {
+    "description": "整个插件附件总容量（MiB）",
+    "type": "int",
+    "default": 512,
+    "hint": "所有会话共用容量，回收站中的附件也计入容量。"
+  },
+  "allow_private_attachment_urls": {
+    "description": "允许下载内网附件地址",
+    "type": "bool",
+    "default": false,
+    "hint": "仅在平台适配器确实返回可信内网下载地址时启用；默认拒绝内网、回环和保留地址。"
+  },
+  "auto_detect_workspace_attachments": {
+    "description": "自动允许附带工作区产出的文件（AstrBot 自带工作区、书桌工作站公开区与生图输出）",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后，模型可直接将 AstrBot 自带工作区（data/workspaces）及兼容工作区公开目录里的成品图片/文档存为宝石匣附件；默认拦截配置、密钥、数据库和秘密抽屉。"
+  },
+  "allowed_attachment_dirs": {
+    "description": "额外允许作为附件来源的本地目录白名单",
+    "type": "list",
+    "default": [],
+    "hint": "选填，每项填写一个容器内可信目录路径（例如自定义工作区或产出目录）；留空则仅使用自动识别的工作区目录。"
+  },
+  "max_custom_books_per_scope": {
+    "description": "每个会话最多创建的自定义小本子数量",
+    "type": "int",
+    "default": 30,
+    "hint": "防止模型碎片化创建过多空本子；归档的本子不计入活跃上限。"
+  },
+  "max_revisions_per_entry": {
+    "description": "单条记录最多保留多少份修订留痕快照",
+    "type": "int",
+    "default": 50,
+    "hint": "超过上限时自动清理最早的旧快照；主人也可以随时在网页端手动删除任意修订记录。"
+  },
+  "locked_notebook_enabled": {
+    "description": "启用角色专属「带锁暗格」（支持锁小心事、秘密心愿/倒数日，WebUI 绝不展示未解锁内容，仅角色本人可主动解锁分享）",
+    "type": "bool",
+    "default": true
+  },
+  "auto_diary_on_schedule_phase": {
+    "description": "接入生命中枢后，当日程进入挂有 notes.diary_write 的时段时自动在后台自主写今日日记",
+    "type": "bool",
+    "default": true
+  },
+  "auto_organize_on_schedule_phase": {
+    "description": "接入生命中枢后，当日程进入挂有 notes.organize 的整理时段时自动回顾近期记录、补标签并记录主观感受",
+    "type": "bool",
+    "default": true
+  },
+  "send_goodnight_after_diary": {
+    "description": "日程触发写完日记后，是否顺手给目标私聊留一句简短晚安（服从静音/冻结/睡眠策略）",
+    "type": "bool",
+    "default": true
+  },
+  "quiet_goodnight_when_active_minutes": {
+    "description": "活跃对话防打扰窗口（分钟）：目标私聊若在最近 N 分钟内刚有聊天，后台写完日记后仅静默记录不额外弹晚安",
+    "type": "int",
+    "default": 15,
+    "hint": "设为 0 表示不做活跃对话静默避让。"
+  },
+  "diary_collect_multi_session": {
+    "description": "后台自主写日记时，是否一并汇总今天其他活跃群聊/私聊的真实互动片段",
+    "type": "bool",
+    "default": true
+  },
+  "accept_memory_detected_records": {
+    "description": "接入生命中枢后，自动接收记忆宫殿后台反刍检测到的明确约定、心愿或纪念日，并去重写入生活宝石匣",
+    "type": "bool",
+    "default": true,
+    "hint": "关闭后仅保留手动、自然语言工具与日程待问投递。"
+  },
+  "anchor_sync_horizon_days": {
+    "description": "向自主日程大日程表投影未来多少天内的公开纪念日/倒数日/重要锚点",
+    "type": "int",
+    "default": 45
+  },
+  "notebook_name": {
+    "description": "自定义宝石匣名称（留空则按角色称呼生成「{称呼}的宝石匣」，否则显示「生活宝石匣」）",
+    "type": "string",
+    "default": ""
+  },
+  "owner_display_name": {
+    "description": "自定义角色称呼（如 小助手 / 角色昵称；留空在接入生命中枢时自动读取，否则使用中性称呼）",
+    "type": "string",
+    "default": ""
+  },
+  "diary_target_scope": {
+    "description": "后台写日记与接收跨插件事件的主私聊会话（留空则自动沿用现有主私聊本子）",
+    "type": "string",
+    "default": ""
+  }
+}

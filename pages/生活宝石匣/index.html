@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>生活宝石匣</title>
+  <link rel="stylesheet" href="./style.css?v=1.1.0">
+  <script src="./app.js?v=1.1.0" defer></script>
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand">
+      <span class="gem" aria-hidden="true">💎</span>
+      <h1 id="book-title">生活宝石匣</h1>
+    </div>
+    <div class="top-controls">
+      <div class="role-pills" id="role-filter" role="group" aria-label="归属筛选">
+        <button data-role="" aria-pressed="true" type="button">全部</button>
+        <button data-role="master" aria-pressed="false" type="button">我的</button>
+        <button id="role-self-btn" data-role="self" aria-pressed="false" type="button">TA 的</button>
+        <button data-role="shared" aria-pressed="false" type="button">共同</button>
+      </div>
+      <label class="scope-box">
+        <select id="scope" aria-label="选择会话"></select>
+      </label>
+      <button id="btn-new" class="primary" type="button">+ 新建</button>
+      <button id="policy-toggle" class="ghost" type="button">设置</button>
+    </div>
+  </header>
+
+  <div id="notice" role="status" hidden></div>
+
+  <div class="workspace" id="workspace">
+    <!-- 极简直观侧边导航 -->
+    <aside class="nav-rail" aria-label="主分区">
+      <nav class="nav-list" id="main-nav">
+        <button data-view="overview" aria-pressed="true" type="button"><span>✨</span><span>总览</span></button>
+        <button data-view="note" aria-pressed="false" type="button"><span>📝</span><span>小记</span><span class="nav-cnt" data-nav-cnt="note"></span></button>
+        <button data-view="diary" aria-pressed="false" type="button"><span>📖</span><span>日记</span><span class="nav-cnt" data-nav-cnt="diary"></span></button>
+        <button data-view="task" aria-pressed="false" type="button"><span>☑️</span><span>清单</span><span class="nav-cnt" data-nav-cnt="task"></span></button>
+        <button data-view="anchor" aria-pressed="false" type="button"><span>📅</span><span>纪念日</span><span class="nav-cnt" data-nav-cnt="anchor"></span></button>
+        <button data-view="books" aria-pressed="false" type="button"><span>📚</span><span>本子</span><span class="nav-cnt" data-nav-cnt="books"></span></button>
+        <button id="locked-tab" data-view="locked" aria-pressed="false" type="button"><span>💌</span><span>悄悄话</span><span class="nav-cnt" data-nav-cnt="locked"></span></button>
+        <button data-view="trash" aria-pressed="false" type="button"><span>🗑️</span><span>回收站</span><span class="nav-cnt" data-nav-cnt="trash"></span></button>
+      </nav>
+      <div class="books-quick" id="books-quick">
+        <div class="books-quick-head">
+          <span>小本子</span>
+          <button id="btn-new-book-mini" class="tiny-btn" type="button" title="新建小本子">+</button>
+        </div>
+        <div id="books-quick-list"></div>
+      </div>
+    </aside>
+
+    <!-- 中间列表区（总览模式下隐藏，直接展开右侧主区） -->
+    <section class="list-pane" id="list-pane" aria-label="记录列表" hidden>
+      <div class="list-head">
+        <form id="search-form" class="search-row">
+          <input id="query" type="search" maxlength="200" placeholder="搜索标题、正文、标签…" autocomplete="off">
+        </form>
+        <div class="sub-filters" id="sub-filters" hidden></div>
+        <div class="list-meta">
+          <span id="count">加载中…</span>
+          <div class="meta-btns">
+            <button id="clear-day" class="chip" type="button" hidden></button>
+            <button id="calendar-toggle" class="ghost sm" type="button" hidden>日历</button>
+            <button id="btn-refresh" class="ghost sm" type="button">刷新</button>
+          </div>
+        </div>
+        <div id="book-summary-banner" class="summary-banner" hidden></div>
+        <section id="calendar" class="calendar-box" hidden aria-label="日记日历">
+          <div class="calendar-head">
+            <button id="calendar-prev" class="ghost sm" type="button">‹</button>
+            <input id="month" type="month" aria-label="月份">
+            <button id="calendar-next" class="ghost sm" type="button">›</button>
+          </div>
+          <div id="calendar-days" class="calendar-grid"></div>
+        </section>
+      </div>
+      <div id="records" class="records-scroll" tabindex="-1"></div>
+      <div class="pager" id="pages" hidden>
+        <button id="previous" class="ghost sm" type="button">‹ 上页</button>
+        <span id="page-number"></span>
+        <button id="next" class="ghost sm" type="button">下页 ›</button>
+      </div>
+    </section>
+
+    <!-- 主内容 / 详情区 -->
+    <section class="detail-pane" id="detail-pane" aria-label="详情与看板">
+      <div class="mobile-bar">
+        <button id="mobile-back" class="ghost sm" type="button">‹ 返回列表</button>
+      </div>
+      <div id="detail" tabindex="-1"></div>
+    </section>
+  </div>
+</div>
+
+<!-- 新建 / 编辑记录弹窗 -->
+<dialog id="entry-dialog" class="modal">
+  <form id="entry-form" method="dialog">
+    <div class="modal-head">
+      <h2 id="entry-dialog-title">新建记录</h2>
+      <button type="button" class="ghost sm" data-close="entry-dialog">关闭</button>
+    </div>
+    <div class="form-grid">
+      <label class="field">类型
+        <select id="f-kind">
+          <option value="note">小记</option>
+          <option value="diary">日记</option>
+          <option value="task">清单（待办/心愿/待问）</option>
+          <option value="anchor">纪念日 / 倒数日</option>
+          <option value="custom">自定义本子</option>
+        </select>
+      </label>
+      <label class="field" id="wrap-subtype" hidden>细分
+        <select id="f-subtype"></select>
+      </label>
+      <label class="field" id="wrap-book" hidden>所属本子
+        <select id="f-book"></select>
+      </label>
+      <label class="field">归属
+        <select id="f-owner-role">
+          <option value="master">我的</option>
+          <option value="self" id="opt-role-self">TA 的</option>
+          <option value="shared">共同</option>
+        </select>
+      </label>
+      <label class="field" id="wrap-status" hidden>状态
+        <select id="f-status">
+          <option value="open">未完成</option>
+          <option value="done">已完成</option>
+          <option value="dropped">已放弃</option>
+        </select>
+      </label>
+      <label class="field" id="wrap-date" hidden><span id="label-date">日期</span>
+        <input id="f-date" type="date">
+      </label>
+    </div>
+
+    <label class="field">标题
+      <input id="f-title" type="text" maxlength="120" placeholder="给这条记录起个简短标题">
+    </label>
+
+    <!-- 纪念日专属设置 -->
+    <div id="section-anchor" class="sub-box" hidden>
+      <div class="form-grid">
+        <label class="field">循环方式
+          <select id="f-repeat">
+            <option value="yearly">每年循环</option>
+            <option value="monthly">每月循环</option>
+            <option value="none">单次倒数</option>
+          </select>
+        </label>
+        <label class="field">提前提醒（天）
+          <input id="f-remind-days" type="number" min="0" max="90" value="7">
+        </label>
+        <label class="field checkbox-row" id="wrap-sync-schedule">
+          <input id="f-sync-schedule" type="checkbox" checked>
+          <span>同步到自主日程大日程表</span>
+        </label>
+      </div>
+    </div>
+
+    <!-- 清单/待问专属设置 -->
+    <div id="section-task" class="sub-box" hidden>
+      <div id="section-ask-extra" class="form-grid" hidden>
+        <label class="field">想问对象
+          <input id="f-ask-target" type="text" maxlength="40" placeholder="主人 / 妹妹">
+        </label>
+        <label class="field">想顺口问的话
+          <input id="f-ask-question" type="text" maxlength="240" placeholder="什么时候有空一起去看海？">
+        </label>
+      </div>
+      <label class="field">清单子项（每行一项，已完成的在行首加 [x]）
+        <textarea id="f-checklist" rows="4" placeholder="护照&#10;[x] 充电宝&#10;防晒霜"></textarea>
+      </label>
+    </div>
+
+    <!-- 自定义本子字段区 -->
+    <div id="section-custom-fields" class="sub-box" hidden></div>
+
+    <label class="field">正文 / 备注
+      <textarea id="f-body" rows="6" maxlength="60000" placeholder="写下想留住的文字、感想或补充说明…"></textarea>
+    </label>
+    <div class="form-grid">
+      <label class="field">标签（用空格或逗号分隔）
+        <input id="f-tags" type="text" placeholder="旅行 约定 美食">
+      </label>
+      <label class="field" id="wrap-edit-summary" hidden>本次修改说明（记录在留痕中）
+        <input id="f-edit-summary" type="text" maxlength="160" placeholder="可选，例如：补全细节 / 调整标签">
+      </label>
+    </div>
+
+    <label class="field">上传附件（可选，支持图片或文件）
+      <input id="f-files" type="file" multiple>
+      <span id="f-files-hint" class="muted">支持多选；保存后会自动附加到本条记录。</span>
+    </label>
+
+    <p id="entry-form-error" class="form-error" role="alert" hidden></p>
+    <div class="modal-actions">
+      <button type="button" class="ghost" data-close="entry-dialog">取消</button>
+      <button type="submit" class="primary" id="entry-save-btn">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 新建/管理小本子弹窗 -->
+<dialog id="book-dialog" class="modal">
+  <form id="book-form" method="dialog">
+    <div class="modal-head">
+      <h2 id="book-dialog-title">新建小本子</h2>
+      <button type="button" class="ghost sm" data-close="book-dialog">关闭</button>
+    </div>
+    <div class="form-grid">
+      <label class="field">本子名称
+        <input id="b-name" type="text" maxlength="40" required placeholder="例如：追番清单 / 零花钱账本 / 美食探店">
+      </label>
+      <label class="field">图标
+        <input id="b-icon" type="text" maxlength="8" value="📘">
+      </label>
+      <label class="field">模板类型
+        <select id="b-template">
+          <option value="free">自由笔记</option>
+          <option value="collection">评分收藏（书影音/探店）</option>
+          <option value="ledger">收支轻账本（自动汇总）</option>
+          <option value="habit">习惯打卡</option>
+          <option value="custom">自定义字段</option>
+        </select>
+      </label>
+    </div>
+    <label class="field">简介
+      <input id="b-desc" type="text" maxlength="200" placeholder="这本小本子用来记什么">
+    </label>
+    <label class="field" id="wrap-b-fields">自定义字段（每行一个：字段名:类型[:选项1,选项2]，类型支持 text/number/select/bool/date）
+      <textarea id="b-fields" rows="4" placeholder="店名:text&#10;推荐度:number&#10;城市:select:北京,上海,青岛"></textarea>
+    </label>
+    <p id="book-form-error" class="form-error" role="alert" hidden></p>
+    <div class="modal-actions">
+      <button type="button" class="ghost" data-close="book-dialog">取消</button>
+      <button type="submit" class="primary">创建本子</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 修订留痕弹窗 -->
+<dialog id="revisions-dialog" class="modal wide">
+  <div class="modal-head">
+    <div>
+      <h2>修订留痕</h2>
+      <p id="revisions-sub" class="muted"></p>
+    </div>
+    <div class="head-actions">
+      <button id="btn-clear-revisions" class="danger sm" type="button">清空全部留痕</button>
+      <button type="button" class="ghost sm" data-close="revisions-dialog">关闭</button>
+    </div>
+  </div>
+  <div id="revisions-list" class="revisions-list"></div>
+</dialog>
+
+<!-- 会话策略设置弹窗 -->
+<dialog id="policy-dialog" class="modal">
+  <form id="policy-form">
+    <div class="modal-head">
+      <div>
+        <h2>会话设置</h2>
+        <p id="policy-scope" class="muted"></p>
+      </div>
+      <button type="button" class="ghost sm" data-close="policy-dialog">关闭</button>
+    </div>
+    <label class="field">记录模式
+      <select id="write-mode">
+        <option value="inherit">继承默认</option>
+        <option value="autonomous">允许自主记录</option>
+        <option value="manual">仅按明确要求记录</option>
+      </select>
+    </label>
+    <p id="policy-help" class="muted">留空使用插件默认值。</p>
+    <div class="form-grid">
+      <label class="field">普通记录冷却（秒）<input id="note-cooldown" type="number" min="0" max="86400"></label>
+      <label class="field">普通记录每日限额<input id="note-limit" type="number" min="1" max="100000"></label>
+      <label class="field">日记冷却（秒）<input id="diary-cooldown" type="number" min="0" max="86400"></label>
+      <label class="field">日记每日限额<input id="diary-limit" type="number" min="1" max="100000"></label>
+    </div>
+    <p id="policy-status" class="muted" role="status"></p>
+    <div class="modal-actions">
+      <button type="button" class="ghost" data-close="policy-dialog">取消</button>
+      <button type="submit" class="primary">保存设置</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 通用确认弹窗 -->
+<dialog id="confirm-dialog" class="modal sm">
+  <form method="dialog">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-text" class="confirm-text"></p>
+    <div class="modal-actions">
+      <button value="cancel" class="ghost" autofocus>取消</button>
+      <button id="confirm-action" value="confirm" class="danger">确定</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>
