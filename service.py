@@ -937,6 +937,26 @@ class NotebookService:
             await asyncio.to_thread(self.files.remove, [deleted])
         return {"deleted": True, "id": int(attachment_id)}
 
+    async def format_data(self, *, mode: str, scope: str = "") -> dict[str, Any]:
+        """执行数据格式化（scope: 清空当前会话公开数据；all: 彻底清空整个生活宝石匣，不留备份）。"""
+        clean_mode = str(mode or "").strip().lower()
+        if clean_mode not in ("scope", "all"):
+            raise NoteError("格式化模式无效，只能是 scope 或 all。")
+        async with self.lock:
+            if clean_mode == "scope":
+                clean_scope = validate_text(scope, "会话", 512, required=True)
+                res = await asyncio.to_thread(self.store.format_scope, clean_scope)
+                stored_names = res.pop("stored_names", [])
+                if stored_names:
+                    await asyncio.to_thread(
+                        self.files.remove, [{"stored_name": name} for name in stored_names]
+                    )
+                res["files_removed"] = len(stored_names)
+                return res
+            res = await asyncio.to_thread(self.store.format_all)
+            res["files_removed"] = await asyncio.to_thread(self.files.remove_all)
+            return res
+
     # ------------------------------------------------------------------ #
     # 带锁暗格
     # ------------------------------------------------------------------ #

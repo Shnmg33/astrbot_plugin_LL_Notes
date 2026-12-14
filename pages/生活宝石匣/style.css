@@ -536,6 +536,15 @@ dialog::backdrop { background: rgba(20, 18, 15, 0.35); }
 .sub-box { background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .form-error { color: var(--danger); font-size: 13px; margin: 6px 0; }
+.danger-zone {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid #f4c9c9;
+  background: var(--danger-soft);
+}
+.danger-zone-title { font-weight: 700; color: var(--danger); font-size: 13px; margin-bottom: 4px; }
+.danger-zone-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 
 /* 修订留痕列表 */
 .revisions-list {

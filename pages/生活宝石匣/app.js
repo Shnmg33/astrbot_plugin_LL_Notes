@@ -61,6 +61,7 @@ let state = {
   },
   editingEntry: null,
   currentEntry: null,
+  formatMode: "scope",
 };
 let searchTimer = null;
 const previewURLs = new Set();
@@ -230,7 +231,7 @@ async function loadScopes() {
   );
   if (rows.some(r => r.scope === prev)) sel.value = prev;
   state.scope = sel.value || "";
-  $("policy-toggle").disabled = !state.scope;
+  $("policy-toggle").disabled = false;
   $("btn-new").disabled = !state.scope;
 }
 
@@ -1416,21 +1417,29 @@ async function loadCalendar() {
 }
 
 async function openPolicyDialog() {
-  if (!state.scope) return;
-  const data = await api("policy", { scope: state.scope });
-  $("policy-scope").textContent = state.scope;
-  $("write-mode").value = data.policy.mode || "inherit";
-  $("note-cooldown").value = data.policy.note_cooldown ?? "";
-  $("note-limit").value = data.policy.note_limit ?? "";
-  $("diary-cooldown").value = data.policy.diary_cooldown ?? "";
-  $("diary-limit").value = data.policy.diary_limit ?? "";
-  $("policy-help").textContent = `插件默认：冷却 ${data.cooldown} 秒，每日上限 ${data.limit} 次。`;
+  const hasScope = Boolean(state.scope);
+  $("policy-session-wrap").hidden = !hasScope;
+  $("policy-no-scope").hidden = hasScope;
+  $("btn-format-scope").hidden = !hasScope;
   $("policy-status").textContent = "";
+  if (hasScope) {
+    const data = await api("policy", { scope: state.scope });
+    $("policy-scope").textContent = state.scope;
+    $("write-mode").value = data.policy.mode || "inherit";
+    $("note-cooldown").value = data.policy.note_cooldown ?? "";
+    $("note-limit").value = data.policy.note_limit ?? "";
+    $("diary-cooldown").value = data.policy.diary_cooldown ?? "";
+    $("diary-limit").value = data.policy.diary_limit ?? "";
+    $("policy-help").textContent = `插件默认：冷却 ${data.cooldown} 秒，每日上限 ${data.limit} 次。`;
+  } else {
+    $("policy-scope").textContent = "全局数据管理";
+  }
   $("policy-dialog").showModal();
 }
 
 async function submitPolicyForm(e) {
   e.preventDefault();
+  if (!state.scope) return;
   const numOrNull = id => ($(id).value.trim() === "" ? null : Number($(id).value));
   try {
     await api("policy", {
@@ -1447,6 +1456,65 @@ async function submitPolicyForm(e) {
     setTimeout(() => $("policy-dialog").close(), 350);
   } catch (err) {
     $("policy-status").textContent = err.message;
+  }
+}
+
+function openFormatDialog(mode) {
+  state.formatMode = mode;
+  const isAll = mode === "all";
+  const phrase = isAll ? "确认清空全部" : "确认清空";
+  $("format-title").textContent = isAll ? "⚠️ 格式化整个生活宝石匣" : "⚠️ 清空当前会话数据";
+  $("format-desc").textContent = isAll
+    ? "将永久删除全部会话的小记、日记、清单、纪念日、自定义小本子、修订留痕、全部附件文件、会话策略以及悄悄话带锁暗格，不留备份，无法撤销！"
+    : `将永久删除当前会话（${state.scope}）下的全部公开记录、回收站、自定义本子、修订留痕、附件文件与会话设置，不留备份，无法撤销！（不影响其他会话与悄悄话暗格）`;
+  $("format-phrase-label").textContent = `请输入「${phrase}」以继续：`;
+  $("format-confirm-input").value = "";
+  $("format-confirm-input").placeholder = phrase;
+  $("format-confirm-btn").disabled = true;
+  $("format-error").hidden = true;
+  $("format-dialog").showModal();
+}
+
+async function submitFormatForm(e) {
+  e.preventDefault();
+  const mode = state.formatMode;
+  const expected = mode === "all" ? "确认清空全部" : "确认清空";
+  const input = $("format-confirm-input").value.trim();
+  if (input !== expected) {
+    $("format-error").textContent = `请完整输入「${expected}」。`;
+    $("format-error").hidden = false;
+    return;
+  }
+  $("format-error").hidden = true;
+  $("format-confirm-btn").disabled = true;
+  try {
+    const res = await api("format", {
+      mode,
+      scope: mode === "scope" ? state.scope : "",
+      confirm: input,
+    });
+    $("format-dialog").close();
+    $("policy-dialog").close();
+    state.selectedId = null;
+    state.currentEntry = null;
+    state.activeBookId = 0;
+    state.view = "overview";
+    state.page = 1;
+    await loadMeta();
+    await loadScopes();
+    await loadBooks();
+    await refreshNavCounts();
+    updateNavUI();
+    await refreshCurrentView();
+    notice(
+      mode === "all"
+        ? `已彻底格式化整个生活宝石匣（清理 ${res.files_removed || 0} 个附件文件，不留备份）`
+        : `已清空当前会话数据（删除 ${res.entries_deleted || 0} 条记录、${res.books_deleted || 0} 个本子、${res.files_removed || 0} 个附件）`
+    );
+  } catch (err) {
+    $("format-error").textContent = err.message || "格式化失败";
+    $("format-error").hidden = false;
+    $("format-confirm-btn").disabled = false;
   }
 }
 
@@ -1536,6 +1604,13 @@ function bindEvents() {
   });
   $("book-form").addEventListener("submit", submitBookForm);
   $("policy-form").addEventListener("submit", submitPolicyForm);
+  $("btn-format-scope").addEventListener("click", () => openFormatDialog("scope"));
+  $("btn-format-all").addEventListener("click", () => openFormatDialog("all"));
+  $("format-confirm-input").addEventListener("input", () => {
+    const expected = state.formatMode === "all" ? "确认清空全部" : "确认清空";
+    $("format-confirm-btn").disabled = $("format-confirm-input").value.trim() !== expected;
+  });
+  $("format-form").addEventListener("submit", submitFormatForm);
 
   for (const btn of document.querySelectorAll("[data-close]")) {
     btn.addEventListener("click", () => $(btn.dataset.close).close());

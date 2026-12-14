@@ -87,6 +87,7 @@ class NotesPage:
             ("attachment_delete", self.attachment_delete, "POST"),
             ("calendar", self.calendar, "POST"),
             ("policy", self.policy, "POST"),
+            ("format", self.format_data, "POST"),
             ("revisions", self.revisions, "POST"),
             ("revision_restore", self.revision_restore, "POST"),
             ("revision_delete", self.revision_delete, "POST"),
@@ -639,6 +640,33 @@ class NotesPage:
                 "cooldown": settings.auto_write_cooldown_seconds,
                 "limit": settings.auto_write_daily_limit,
             }
+
+        return await self.run(operation)
+
+    async def format_data(self):
+        """危险操作：清空当前会话或格式化整个宝石匣（需精确二次确认口令，不留备份）。"""
+        async def operation():
+            try:
+                data = await request.json()
+            except (TypeError, ValueError) as exc:
+                raise NoteError("请求格式有误。") from exc
+            if not isinstance(data, dict):
+                raise NoteError("请求格式有误。")
+            mode = str(data.get("mode") or "").strip().lower()
+            confirm = str(data.get("confirm") or "").strip()
+            if mode == "scope":
+                if confirm != "确认清空":
+                    raise NoteError("确认口令不正确，请输入「确认清空」。")
+                scope = validate_text(data.get("scope"), "会话", 512, required=True)
+                res = await self.notebook.format_data(mode="scope", scope=scope)
+            elif mode == "all":
+                if confirm != "确认清空全部":
+                    raise NoteError("确认口令不正确，请输入「确认清空全部」。")
+                res = await self.notebook.format_data(mode="all")
+            else:
+                raise NoteError("格式化模式无效，只能是 scope 或 all。")
+            await asyncio.to_thread(self._notify_mutated)
+            return res
 
         return await self.run(operation)
 

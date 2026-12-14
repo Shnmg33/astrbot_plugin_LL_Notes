@@ -892,7 +892,7 @@ class LLNotes(Star):
 
     @filter.command("宝石匣", alias={"手账", "小记"})
     async def vault_command(self, event: AstrMessageEvent):
-        """生活宝石匣保底命令：查看状态、应急存一条或管理员切换自主模式。"""
+        """生活宝石匣保底命令：查看状态、应急存一条、管理员切换自主模式或格式化数据。"""
         _, book_name = self._display_names()
         try:
             args = self._command_args(event).strip()
@@ -928,6 +928,34 @@ class LLNotes(Star):
                 reply = f"本会话自主写入：{label}。"
                 if not self.settings.auto_write_enabled:
                     reply += "（全局模型写入当前关闭）"
+            elif action == "格式化":
+                if not event.is_admin():
+                    raise NoteError("只有 AstrBot 管理员可以执行数据格式化。")
+                sub = rest.split() if rest else []
+                if len(sub) == 2 and sub[0] == "当前会话" and sub[1] == "确认清空":
+                    scope = self.notebook.scope(event)
+                    res = await self.notebook.format_data(mode="scope", scope=scope)
+                    await asyncio.to_thread(self._refresh_board)
+                    reply = (
+                        f"已彻底清空当前会话数据（删除 {res['entries_deleted']} 条记录、"
+                        f"{res['books_deleted']} 个本子、{res['revisions_deleted']} 条留痕、"
+                        f"{res['files_removed']} 个附件文件，不留备份）。"
+                    )
+                elif len(sub) == 2 and sub[0] == "全部" and sub[1] == "确认清空全部":
+                    res = await self.notebook.format_data(mode="all")
+                    await asyncio.to_thread(self._refresh_board)
+                    reply = (
+                        f"已彻底格式化整个「{book_name}」（已清空全部会话记录、自定义本子、修订留痕、"
+                        f"附件与悄悄话暗格，共清理 {res['files_removed']} 个附件文件，不留备份，已保留迁移防重标记）。"
+                    )
+                else:
+                    reply = (
+                        "⚠️ 数据格式化将直接彻底清空且不留备份（仅保留历史迁移标记防旧数据复活），请携带确认口令执行：\n"
+                        "1. 清空当前会话（公开记录、本子、留痕与附件）：\n"
+                        "   /宝石匣 格式化 当前会话 确认清空\n"
+                        "2. 格式化整个宝石匣（全部会话、本子、留痕、附件与悄悄话暗格）：\n"
+                        "   /宝石匣 格式化 全部 确认清空全部"
+                    )
             else:
                 scope = self.notebook.scope(event)
                 ov = await asyncio.to_thread(
@@ -944,7 +972,7 @@ class LLNotes(Star):
                 if ov["upcoming_anchors"]:
                     top = ov["upcoming_anchors"][0]
                     lines.append(f"📅 最近日子：「{top['title']}」· {top['anchor_calc']['label']}")
-                lines.append("保底命令：/宝石匣 存 <正文/附件> ｜ /宝石匣 自主 继承|开启|仅要求")
+                lines.append("保底命令：/宝石匣 存 <正文/附件> ｜ /宝石匣 自主 继承|开启|仅要求 ｜ /宝石匣 格式化")
                 reply = "\n".join(lines)
         except (NoteError, ValueError, TypeError) as exc:
             reply = str(exc)

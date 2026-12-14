@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>生活宝石匣</title>
-  <link rel="stylesheet" href="./style.css?v=1.1.0">
-  <script src="./app.js?v=1.1.0" defer></script>
+  <link rel="stylesheet" href="./style.css?v=1.2.0">
+  <script src="./app.js?v=1.2.0" defer></script>
 </head>
 <body>
 <div class="shell">
@@ -258,34 +258,65 @@
   <div id="revisions-list" class="revisions-list"></div>
 </dialog>
 
-<!-- 会话策略设置弹窗 -->
+<!-- 会话策略设置与危险区弹窗 -->
 <dialog id="policy-dialog" class="modal">
   <form id="policy-form">
     <div class="modal-head">
       <div>
-        <h2>会话设置</h2>
+        <h2>设置与数据管理</h2>
         <p id="policy-scope" class="muted"></p>
       </div>
       <button type="button" class="ghost sm" data-close="policy-dialog">关闭</button>
     </div>
-    <label class="field">记录模式
-      <select id="write-mode">
-        <option value="inherit">继承默认</option>
-        <option value="autonomous">允许自主记录</option>
-        <option value="manual">仅按明确要求记录</option>
-      </select>
-    </label>
-    <p id="policy-help" class="muted">留空使用插件默认值。</p>
-    <div class="form-grid">
-      <label class="field">普通记录冷却（秒）<input id="note-cooldown" type="number" min="0" max="86400"></label>
-      <label class="field">普通记录每日限额<input id="note-limit" type="number" min="1" max="100000"></label>
-      <label class="field">日记冷却（秒）<input id="diary-cooldown" type="number" min="0" max="86400"></label>
-      <label class="field">日记每日限额<input id="diary-limit" type="number" min="1" max="100000"></label>
+    <div id="policy-session-wrap">
+      <label class="field">记录模式
+        <select id="write-mode">
+          <option value="inherit">继承默认</option>
+          <option value="autonomous">允许自主记录</option>
+          <option value="manual">仅按明确要求记录</option>
+        </select>
+      </label>
+      <p id="policy-help" class="muted">留空使用插件默认值。</p>
+      <div class="form-grid">
+        <label class="field">普通记录冷却（秒）<input id="note-cooldown" type="number" min="0" max="86400"></label>
+        <label class="field">普通记录每日限额<input id="note-limit" type="number" min="1" max="100000"></label>
+        <label class="field">日记冷却（秒）<input id="diary-cooldown" type="number" min="0" max="86400"></label>
+        <label class="field">日记每日限额<input id="diary-limit" type="number" min="1" max="100000"></label>
+      </div>
+      <p id="policy-status" class="muted" role="status"></p>
+      <div class="modal-actions">
+        <button type="button" class="ghost" data-close="policy-dialog">关闭</button>
+        <button type="submit" class="primary">保存设置</button>
+      </div>
     </div>
-    <p id="policy-status" class="muted" role="status"></p>
+    <p id="policy-no-scope" class="muted" hidden>当前还没有记录会话；你仍可在下方执行全局数据格式化。</p>
+    <div class="danger-zone">
+      <div class="danger-zone-title">⚠️ 危险区：数据格式化</div>
+      <p class="muted">直接彻底清空数据且<strong>不留备份</strong>（仅保留历史迁移标记，防止重载后旧数据重新导入）。</p>
+      <div class="danger-zone-actions">
+        <button id="btn-format-scope" type="button" class="danger sm">清空当前会话</button>
+        <button id="btn-format-all" type="button" class="danger sm">格式化整个宝石匣</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<!-- 数据格式化二次口令确认弹窗 -->
+<dialog id="format-dialog" class="modal sm">
+  <form id="format-form">
+    <div class="modal-head">
+      <h2 id="format-title">数据格式化确认</h2>
+      <button type="button" class="ghost sm" data-close="format-dialog">关闭</button>
+    </div>
+    <p id="format-desc" class="confirm-text"></p>
+    <label class="field">
+      <span id="format-phrase-label">请输入确认口令：</span>
+      <input id="format-confirm-input" type="text" autocomplete="off" placeholder="请完整输入上方口令">
+    </label>
+    <p id="format-error" class="form-error" role="alert" hidden></p>
     <div class="modal-actions">
-      <button type="button" class="ghost" data-close="policy-dialog">取消</button>
-      <button type="submit" class="primary">保存设置</button>
+      <button type="button" class="ghost" data-close="format-dialog">取消</button>
+      <button id="format-confirm-btn" type="submit" class="danger" disabled>彻底清空</button>
     </div>
   </form>
 </dialog>

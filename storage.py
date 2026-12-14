@@ -2496,3 +2496,119 @@ class NotebookStore:
                 )
             except sqlite3.IntegrityError as exc:
                 raise NoteError("当天已有新日记，请先处理冲突后再恢复旧日记。") from exc
+
+    # ------------------------------------------------------------------ #
+    # 数据格式化（仅管理后台与管理员命令调用，绝不开放给模型工具）
+    # ------------------------------------------------------------------ #
+
+    def format_scope(self, scope: str) -> dict[str, Any]:
+        """彻底清空指定会话的全部公开记录、回收站、自定义本子、修订留痕、附件索引与会话策略。"""
+        clean_scope = str(scope or "").strip()
+        if not clean_scope:
+            raise NoteError("请指定要清空的会话。")
+        stored_names: list[str] = []
+        with self.connect() as db:
+            entry_ids = [
+                int(r[0])
+                for r in db.execute(
+                    "SELECT id FROM entries WHERE scope=? AND locked=0",
+                    (clean_scope,),
+                ).fetchall()
+            ]
+            if entry_ids:
+                stored_names = [
+                    str(r[0])
+                    for r in db.execute(
+                        "SELECT stored_name FROM attachments "
+                        "WHERE entry_id IN (SELECT id FROM entries WHERE scope=? AND locked=0)",
+                        (clean_scope,),
+                    ).fetchall()
+                ]
+                if self.fts_enabled:
+                    db.execute(
+                        "DELETE FROM entries_fts "
+                        "WHERE rowid IN (SELECT id FROM entries WHERE scope=? AND locked=0)",
+                        (clean_scope,),
+                    )
+                db.execute(
+                    "DELETE FROM attachments "
+                    "WHERE entry_id IN (SELECT id FROM entries WHERE scope=? AND locked=0)",
+                    (clean_scope,),
+                )
+                db.execute(
+                    "DELETE FROM writes "
+                    "WHERE entry_id IN (SELECT id FROM entries WHERE scope=? AND locked=0)",
+                    (clean_scope,),
+                )
+                rev_cur = db.execute(
+                    "DELETE FROM entry_revisions "
+                    "WHERE entry_id IN (SELECT id FROM entries WHERE scope=? AND locked=0) "
+                    "OR (scope=? AND locked=0)",
+                    (clean_scope, clean_scope),
+                )
+            else:
+                rev_cur = db.execute(
+                    "DELETE FROM entry_revisions WHERE scope=? AND locked=0",
+                    (clean_scope,),
+                )
+            revisions_deleted = int(rev_cur.rowcount or 0)
+            db.execute("DELETE FROM entries WHERE scope=? AND locked=0", (clean_scope,))
+            books_deleted = int(db.execute("DELETE FROM books WHERE scope=?", (clean_scope,)).rowcount or 0)
+            db.execute("DELETE FROM session_settings WHERE scope=?", (clean_scope,))
+        return {
+            "mode": "scope",
+            "scope": clean_scope,
+            "entries_deleted": len(entry_ids),
+            "books_deleted": books_deleted,
+            "revisions_deleted": revisions_deleted,
+            "attachments_deleted": len(stored_names),
+            "stored_names": stored_names,
+        }
+
+    def format_all(self) -> dict[str, Any]:
+        """彻底格式化整个生活宝石匣（全部会话、本子、附件、修订留痕、会话策略与悄悄话带锁暗格）。
+
+        保留 kv_meta 中的历史迁移标记（migrated_*），防止重载后旧版跨插件历史数据复活。
+        返回值不暴露任何带锁条目数量。
+        """
+        with self.connect() as db:
+            entries_deleted = int(db.execute("SELECT COUNT(*) FROM entries WHERE locked=0").fetchone()[0])
+            books_deleted = int(db.execute("SELECT COUNT(*) FROM books").fetchone()[0])
+            revisions_deleted = int(db.execute("SELECT COUNT(*) FROM entry_revisions WHERE locked=0").fetchone()[0])
+            attachments_deleted = int(db.execute("SELECT COUNT(*) FROM attachments").fetchone()[0])
+
+            db.execute("DELETE FROM attachments")
+            db.execute("DELETE FROM entry_revisions")
+            db.execute("DELETE FROM writes")
+            db.execute("DELETE FROM entries")
+            db.execute("DELETE FROM books")
+            db.execute("DELETE FROM session_settings")
+            if self.fts_enabled:
+                db.execute("DELETE FROM entries_fts")
+            db.execute("DELETE FROM kv_meta WHERE key NOT LIKE 'migrated_%'")
+            has_seq = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sqlite_sequence'"
+            ).fetchone()
+            if has_seq:
+                db.execute(
+                    "DELETE FROM sqlite_sequence WHERE name IN ('entries','books','attachments','writes','entry_revisions')"
+                )
+
+        # 在事务外执行 VACUUM 回收磁盘空间
+        conn = sqlite3.connect(self.db_path, timeout=15, isolation_level=None)
+        try:
+            conn.execute("PRAGMA busy_timeout=15000")
+            conn.execute("VACUUM")
+        except sqlite3.Error:
+            pass
+        finally:
+            conn.close()
+
+        return {
+            "mode": "all",
+            "entries_deleted": entries_deleted,
+            "books_deleted": books_deleted,
+            "revisions_deleted": revisions_deleted,
+            "attachments_deleted": attachments_deleted,
+            "locked_cleared": True,
+        }

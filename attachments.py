@@ -421,6 +421,21 @@ class AttachmentStore:
         for item in items:
             self.path(item["stored_name"]).unlink(missing_ok=True)
 
+    def remove_all(self) -> int:
+        """清空附件目录下的全部普通文件（不跟随符号链接）。"""
+        removed = 0
+        if not self.root.is_dir():
+            return 0
+        for p in list(self.root.iterdir()):
+            if p.is_symlink() or not p.is_file():
+                continue
+            try:
+                p.unlink(missing_ok=True)
+                removed += 1
+            except OSError:
+                continue
+        return removed
+
     def _usage(self):
         return sum(p.stat().st_size for p in self.root.iterdir() if p.is_file())
 
