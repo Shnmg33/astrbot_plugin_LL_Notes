@@ -507,7 +507,7 @@ class LLNotesLifeMeshAdapter:
         if writable:
             base = (
                 f"{book_name}可用：查记录用 ll_note_search/ll_note_read，记小记/待办/心愿/待问/纪念日/自定义本子用 ll_note_save，"
-                "改标签/打勾/修订正文用 ll_note_update，建新本子用 ll_book_manage"
+                "改标签/打勾/修订正文用 ll_note_update，建新本子用 ll_book_manage，独立相册存图/建子相册用 ll_album"
             )
             if locked_on:
                 base += "；不想给主人看的小心事锁进带锁暗格 ll_secret_write/ll_secret_update/ll_secret_read"

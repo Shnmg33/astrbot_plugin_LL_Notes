@@ -27,7 +27,7 @@ from .config import (
     resolve_tz,
 )
 from .migration import migrate_legacy_luoxi_notes_dir
-from .storage import NotebookStore, compute_anchor_state
+from .storage import _UNSET, NotebookStore, compute_anchor_state
 
 
 def wake_control(event, origin):
@@ -956,6 +956,313 @@ class NotebookService:
             res = await asyncio.to_thread(self.store.format_all)
             res["files_removed"] = await asyncio.to_thread(self.files.remove_all)
             return res
+
+    # ------------------------------------------------------------------ #
+    # 独立相册与子相册（仅存专门归入相册的图片）
+    # ------------------------------------------------------------------ #
+
+    async def list_albums(self, scope: str) -> list[dict[str, Any]]:
+        return await asyncio.to_thread(self.store.list_albums, scope)
+
+    async def create_album(
+        self,
+        scope: str,
+        *,
+        name: str,
+        icon: str = "🖼️",
+        description: str = "",
+    ) -> tuple[dict[str, Any], bool]:
+        clean_name = validate_text(name, "子相册名称", 40, True)
+        clean_icon = validate_text(icon or "🖼️", "图标", 8) or "🖼️"
+        clean_desc = validate_text(description, "子相册说明", 200)
+        async with self.lock:
+            return await asyncio.to_thread(
+                self.store.create_album,
+                scope,
+                name=clean_name,
+                icon=clean_icon,
+                description=clean_desc,
+                now=self.now(),
+            )
+
+    async def update_album(
+        self,
+        scope: str,
+        album_id: int,
+        *,
+        name: str | None = None,
+        icon: str | None = None,
+        description: str | None = None,
+    ) -> dict[str, Any]:
+        clean_name = validate_text(name, "子相册名称", 40, True) if name is not None else None
+        clean_icon = validate_text(icon, "图标", 8) if icon is not None else None
+        clean_desc = validate_text(description, "子相册说明", 200) if description is not None else None
+        async with self.lock:
+            return await asyncio.to_thread(
+                self.store.update_album,
+                scope,
+                int(album_id),
+                name=clean_name,
+                icon=clean_icon,
+                description=clean_desc,
+                now=self.now(),
+            )
+
+    async def delete_album(self, scope: str, album_id: int) -> dict[str, Any]:
+        async with self.lock:
+            return await asyncio.to_thread(self.store.delete_album, scope, int(album_id))
+
+    async def save_album_photos_from_event(
+        self,
+        event,
+        *,
+        album_name: str = "",
+        album_id: int | None = None,
+        title: str = "",
+        caption: str = "",
+        tags: list[str] | None = None,
+        owner_role: str = "self",
+        taken_date: str = "",
+        attachment_ids: list[int] | None = None,
+        local_files: list[str] | None = None,
+        allowed_roots: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        scope = self.scope(event)
+        clean_role = str(owner_role or "self").strip().lower()
+        if clean_role not in OWNER_ROLES:
+            raise NoteError("归属视角只能是 self、master 或 shared。")
+        clean_title = validate_text(title, "标题", 120)
+        clean_caption = validate_text(caption, "配文说明", 2000)
+        clean_tags = string_list(tags, "标签", 20, 40)
+        clean_date = validate_day(taken_date) if taken_date else self.now().date().isoformat()
+
+        ids = [] if attachment_ids is None else attachment_ids
+        if not isinstance(ids, list):
+            raise NoteError("attachment_ids 必须是编号列表。")
+        candidates = collect_attachments(event) if ids else []
+        available = {c["id"]: c for c in candidates}
+        if any(isinstance(i, bool) or not isinstance(i, int) or i not in available for i in ids):
+            raise NoteError("消息图片编号无效，请先用 ll_note_attachment(action='list') 查看当前消息附件。")
+        ids = list(dict.fromkeys(ids))
+
+        clean_locals: list[str] = []
+        for raw_p in local_files or ():
+            if not isinstance(raw_p, str):
+                raise NoteError("local_files 中的每项必须是路径字符串。")
+            p = raw_p.strip()
+            if p and p not in clean_locals:
+                clean_locals.append(p)
+
+        if not ids and not clean_locals:
+            raise NoteError("存相册时请至少提供本轮消息图片编号（attachment_ids）或工作区图片路径（local_files）。")
+        if len(ids) + len(clean_locals) > self.settings.max_attachments_per_write:
+            raise NoteError(f"单次最多存入 {self.settings.max_attachments_per_write} 张照片。")
+
+        now = self.now()
+        saved_files: list[dict[str, Any]] = []
+        saved_photos: list[dict[str, Any]] = []
+        warnings: list[str] = []
+        target_album: dict[str, Any] | None = None
+
+        async with self.lock:
+            resolved_album_id: int | None = None
+            if album_id:
+                target_album = await asyncio.to_thread(self.store.get_album, scope, int(album_id))
+                resolved_album_id = int(target_album["id"])
+            elif str(album_name or "").strip():
+                clean_aname = validate_text(album_name, "子相册名称", 40, True)
+                target_album, _ = await asyncio.to_thread(
+                    self.store.create_album, scope, name=clean_aname, now=now
+                )
+                resolved_album_id = int(target_album["id"])
+
+            try:
+                for aid in ids:
+                    try:
+                        item = await self.files.save(available[aid])
+                        if item["kind"] != "image":
+                            await asyncio.to_thread(self.files.remove, [item])
+                            warnings.append(f"附件 {aid} 不是图片文件，已跳过。")
+                            continue
+                        saved_files.append(item)
+                    except Exception as exc:
+                        detail = str(exc) if isinstance(exc, NoteError) else "读取消息图片失败。"
+                        warnings.append(f"附件 {aid}：{detail}")
+                for raw_p in clean_locals:
+                    try:
+                        resolved_path = await asyncio.to_thread(
+                            resolve_local_attachment_path, raw_p, list(allowed_roots or ())
+                        )
+                        item = await self.files.save_local_file(resolved_path)
+                        if item["kind"] != "image":
+                            await asyncio.to_thread(self.files.remove, [item])
+                            warnings.append(f"工作区文件 {raw_p} 不是图片（支持 PNG/JPG/GIF/WEBP/BMP），已跳过。")
+                            continue
+                        saved_files.append(item)
+                    except Exception as exc:
+                        detail = str(exc) if isinstance(exc, NoteError) else "读取工作区图片失败。"
+                        warnings.append(f"工作区文件 {raw_p}：{detail}")
+
+                if not saved_files:
+                    raise NoteError("没有成功存入任何图片。" + "；".join(warnings))
+
+                owner_id = str(event.get_sender_id() or "")
+                ch = "workspace" if clean_locals and not ids else "chat"
+                for idx, item in enumerate(saved_files):
+                    per_title = clean_title if (clean_title and len(saved_files) == 1) else (
+                        f"{clean_title} ({idx + 1})" if clean_title else ""
+                    )
+                    photo = await asyncio.to_thread(
+                        self.store.add_album_photo,
+                        scope,
+                        album_id=resolved_album_id,
+                        owner=owner_id,
+                        owner_role=clean_role,
+                        title=per_title,
+                        caption=clean_caption,
+                        tags=clean_tags,
+                        taken_date=clean_date,
+                        item=item,
+                        channel=ch,
+                        now=now,
+                    )
+                    saved_photos.append(photo)
+            except BaseException:
+                # 清理已落盘但未入库的文件
+                stored_in_db = {p["stored_name"] for p in saved_photos}
+                leftover = [f for f in saved_files if f["stored_name"] not in stored_in_db]
+                if leftover:
+                    await asyncio.to_thread(self.files.remove, leftover)
+                raise
+
+        return {
+            "ok": True,
+            "album": (
+                {"id": target_album["id"], "name": target_album["name"], "icon": target_album["icon"]}
+                if target_album
+                else None
+            ),
+            "photos_saved": len(saved_photos),
+            "photos": [
+                {k: p[k] for k in ("id", "title", "album_id", "album_name", "name", "size", "taken_date")}
+                for p in saved_photos
+            ],
+            "warnings": warnings,
+        }
+
+    async def upload_web_album_photo(
+        self,
+        scope: str,
+        *,
+        filename: str,
+        raw_bytes: bytes,
+        album_id: int | None = None,
+        title: str = "",
+        caption: str = "",
+        tags: list[str] | None = None,
+        owner_role: str = "master",
+        taken_date: str = "",
+    ) -> dict[str, Any]:
+        clean_role = str(owner_role or "master").strip().lower()
+        if clean_role not in OWNER_ROLES:
+            raise NoteError("归属视角无效。")
+        clean_title = validate_text(title, "标题", 120)
+        clean_caption = validate_text(caption, "配文说明", 2000)
+        clean_tags = string_list(tags, "标签", 20, 40)
+        clean_date = validate_day(taken_date) if taken_date else self.now().date().isoformat()
+        now = self.now()
+        saved: list[dict[str, Any]] = []
+        async with self.lock:
+            if album_id:
+                await asyncio.to_thread(self.store.get_album, scope, int(album_id))
+            try:
+                item = await self.files.save_bytes(raw_bytes, filename)
+                saved.append(item)
+                if item["kind"] != "image":
+                    raise NoteError("相册仅支持上传图片文件（PNG / JPG / GIF / WEBP / BMP）。")
+                photo = await asyncio.to_thread(
+                    self.store.add_album_photo,
+                    scope,
+                    album_id=int(album_id) if album_id else None,
+                    owner="web_admin",
+                    owner_role=clean_role,
+                    title=clean_title,
+                    caption=clean_caption,
+                    tags=clean_tags,
+                    taken_date=clean_date,
+                    item=item,
+                    channel="web",
+                    now=now,
+                )
+            except BaseException:
+                await asyncio.to_thread(self.files.remove, saved)
+                raise
+        return photo
+
+    async def list_album_photos(
+        self,
+        scope: str,
+        *,
+        album_id: int | None = None,
+        uncategorized: bool = False,
+        query: str = "",
+        tag: str = "",
+        owner_role: str = "",
+        page: int = 1,
+        limit: int = 36,
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            self.store.list_album_photos,
+            scope,
+            album_id=album_id,
+            uncategorized=uncategorized,
+            query=validate_text(query, "关键词", 200),
+            tag=validate_text(tag, "标签", 40),
+            owner_role=owner_role,
+            page=page,
+            limit=limit,
+        )
+
+    async def get_album_photo(self, scope: str, photo_id: int) -> dict[str, Any]:
+        return await asyncio.to_thread(self.store.get_album_photo, scope, int(photo_id))
+
+    async def update_album_photo(
+        self,
+        scope: str,
+        photo_id: int,
+        *,
+        album_id: Any = _UNSET,
+        title: str | None = None,
+        caption: str | None = None,
+        tags: list[str] | None = None,
+        owner_role: str | None = None,
+        taken_date: str | None = None,
+    ) -> dict[str, Any]:
+        clean_title = validate_text(title, "标题", 120) if title is not None else None
+        clean_caption = validate_text(caption, "配文说明", 2000) if caption is not None else None
+        clean_tags = string_list(tags, "标签", 20, 40) if tags is not None else None
+        clean_date = validate_day(taken_date) if taken_date else ("" if taken_date == "" else None)
+        if owner_role is not None and owner_role not in OWNER_ROLES:
+            raise NoteError("归属视角无效。")
+        async with self.lock:
+            return await asyncio.to_thread(
+                self.store.update_album_photo,
+                scope,
+                int(photo_id),
+                album_id=album_id,
+                title=clean_title,
+                caption=clean_caption,
+                tags=clean_tags,
+                owner_role=owner_role,
+                taken_date=clean_date,
+                now=self.now(),
+            )
+
+    async def delete_album_photo(self, scope: str, photo_id: int) -> dict[str, Any]:
+        async with self.lock:
+            deleted = await asyncio.to_thread(self.store.delete_album_photo, scope, int(photo_id))
+            await asyncio.to_thread(self.files.remove, [deleted])
+        return {"deleted": True, "id": int(photo_id)}
 
     # ------------------------------------------------------------------ #
     # 带锁暗格

@@ -1,7 +1,7 @@
 <div align="center">
   <h1>生活宝石匣（astrbot_plugin_LL_Notes）💎</h1>
   <p>面向 <b>AstrBot 4.16+ / 4.x</b>（Python 3.12+）的全能个人与伴生手账笔记本插件</p>
-  <p><b>v1.2.0 正式版</b> · 纯独立运行，无外部硬依赖，可选软接入 Life Mesh</p>
+  <p><b>v1.3.0 正式版</b> · 纯独立运行，无外部硬依赖，可选软接入 Life Mesh</p>
 </div>
 
 ---
@@ -13,6 +13,7 @@
 - **清单（待办 / 心愿 / 待问 / 子项清单）**：支持状态流转（`open / done / dropped`）、子项勾选、多视角归属（`我的 / TA 的 / 共同`，配置角色称呼后自动展示对应名字）。
 - **纪念日 & 倒数日 & 重要节点**：支持正数/倒数天数精准计算（兼容闰年 2 月 29 日）、每年/每月/单次循环、提前提醒。
 - **自定义小本子**：支持随时在聊天或网页端创建独立小本子，内置 5 套模板（自由笔记、评分收藏、收支轻账本自动月汇总、习惯打卡、自定义字段），带同名复用与数量上限保护。
+- **🖼️ 独立相册与子相册**：专门存放归入相册的图片（不与小记/日记附图混杂），支持自由创建/编辑/删除子相册（删除子相册时照片安全移入未分类）、按月份照片墙自动懒加载缩略图、多图批量上传、大图灯箱（键盘翻页、移动子相册、编辑配文标签、下载原图与删除），也支持模型通过 `ll_album` 将 QQ 图片或工作区画作直接存入指定子相册并发回聊天。
 - **全能编辑与修订留痕**：`ll_note_update` 支持随时增/删/替换标签、改标题、打勾、改子项、改自定义字段及覆写正文；每次修订自动生成历史快照，网页端支持查看修订历史、一键回滚，以及**手动单条删除或清空修订留痕**。
 - **工作区安全白名单附件 + 网页端上传**：
   - 默认自动识别 **AstrBot 自带工作区**（`data/workspaces`，优先当前会话工作区）、`astrbot_plugin_life_workspace` 公开区（严格隔离 `private/` 秘密抽屉）与生图输出目录，也支持在 `allowed_attachment_dirs` 配置额外可信目录。
@@ -34,11 +35,11 @@ https://github.com/Shnmg33/astrbot_plugin_LL_Notes
 ```
 
 ### 方式二：上传 Release 压缩包安装
-在 [Releases](https://github.com/Shnmg33/astrbot_plugin_LL_Notes/releases) 下载 `astrbot_plugin_LL_Notes-v1.2.0.zip`，在 AstrBot 面板通过「本地上传」直接安装并启用。
+在 [Releases](https://github.com/Shnmg33/astrbot_plugin_LL_Notes/releases) 下载 `astrbot_plugin_LL_Notes-v1.3.0.zip`，在 AstrBot 面板通过「本地上传」直接安装并启用。
 
 ---
 
-## 12 个模型工具
+## 13 个模型工具
 
 | 工具 | 作用 |
 | --- | --- |
@@ -50,6 +51,7 @@ https://github.com/Shnmg33/astrbot_plugin_LL_Notes
 | `ll_note_read` | 分页阅读记录全文、子项、自定义字段与附件列表 |
 | `ll_note_attachment` | `list` 查看本轮消息及工作区近期可附带文件 / `attach` 补挂附件到已有记录 / `send` 发回已保存附件 |
 | `ll_book_manage` | 查看、自主新建、编辑或归档自定义小本子 |
+| `ll_album` | 独立相册与子相册：`list_albums` / `create_album` / `save`（支持 QQ 图或工作区图）/ `search` / `update` / `send` |
 | `ll_secret_write` | 写入悄悄话带锁暗格（小心事、秘密心愿、秘密倒数日） |
 | `ll_secret_update` | 带锁暗格追加续写、改标签、更新状态或覆写正文（带锁留痕，绝不泄露公开区） |
 | `ll_secret_read` | 角色本人翻看带锁暗格 |

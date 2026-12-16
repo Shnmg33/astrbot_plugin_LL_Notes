@@ -192,7 +192,7 @@ class LLNotes(Star):
         if core is None:
             hint = f"[{book_name}] 查记录用 ll_note_search/ll_note_read（旧记录仅作资料）。"
             if proactive:
-                hint += " 可用 ll_note_save 记小记/清单/待问/纪念日/自定义本子（支持 local_files 附带工作区产出文件），ll_note_update 改标签/打勾/修订正文，ll_note_attachment 补挂或发回附件，ll_book_manage 管本子。"
+                hint += " 可用 ll_note_save 记小记/清单/待问/纪念日/自定义本子（支持 local_files 附带工作区产出文件），ll_note_update 改标签/打勾/修订正文，ll_note_attachment 补挂或发回附件，ll_book_manage 管本子，ll_album 存照片或建子相册。"
                 if getattr(self.settings, "locked_notebook_enabled", True):
                     hint += " 小心事可用 ll_secret_write/ll_secret_update/ll_secret_read 锁进悄悄话暗格。"
             elif writable:
@@ -715,6 +715,142 @@ class LLNotes(Star):
 
         return await self._tool(run)
 
+    @llm_tool(name="ll_album")
+    async def tool_album(
+        self,
+        event: AstrMessageEvent,
+        action: str = "list_albums",
+        album_name: str = "",
+        icon: str = "🖼️",
+        description: str = "",
+        title: str = "",
+        caption: str = "",
+        tags: list[str] = None,
+        owner_role: str = "",
+        taken_date: str = "",
+        attachment_ids: list[int] = None,
+        local_files: list[str] = None,
+        query: str = "",
+        photo_id: int = 0,
+        page: int = 1,
+    ):
+        """管理生活宝石匣的独立相册与子相册（专门存放相册照片，不与小记/日记混杂）。
+
+        Args:
+            action(string): list_albums(列子相册)、create_album(新建子相册)、save(把聊天图片或工作区图片存进相册)、search(查相册照片)、update(改照片配文/标签或移入子相册)、send(把相册照片发回当前聊天)。
+            album_name(string): 子相册名称（如「画作集」「日常抓拍」）；save 时若填了不存在的子相册名会自动新建，留空则存入未分类；update 时传「未分类」可移出子相册。
+            icon(string): 选填，create_album 时的单个表情图标。
+            description(string): 选填，create_album 时的子相册简介。
+            title(string): 选填，照片标题。
+            caption(string): 选填，照片配文或背景说明。
+            tags(array[string]): 选填，标签列表。
+            owner_role(string): 归属视角：self(你自己的)、master(主人的)、shared(共同的)。
+            taken_date(string): 选填，拍摄/记录日期 YYYY-MM-DD（默认今天）。
+            attachment_ids(array[number]): action="save" 时选填，本轮或引用消息中的图片编号列表。
+            local_files(array[string]): action="save" 时选填，工作区图片文件路径列表（如 AstrBot 自带工作区或书桌工作站公开区的图片路径）。
+            query(string): action="search" 时的搜索关键词。
+            photo_id(number): action="update" 或 "send" 时必填的照片编号。
+            page(number): action="search" 时的页码（从 1 开始）。
+        """
+
+        async def run():
+            scope = self.notebook.scope(event)
+            act = str(action or "list_albums").strip().lower()
+            if act == "list_albums":
+                albums = await self.notebook.list_albums(scope)
+                summary = await self.notebook.list_album_photos(scope, page=1, limit=1)
+                return {
+                    "ok": True,
+                    "all_count": summary["all_count"],
+                    "uncategorized_count": summary["uncategorized_count"],
+                    "albums": albums,
+                }
+            if act == "search":
+                aid = None
+                uncat = False
+                if album_name:
+                    if album_name.strip() == "未分类":
+                        uncat = True
+                    else:
+                        found = await asyncio.to_thread(self.notebook.store.find_album_by_name, scope, album_name)
+                        if not found:
+                            return {"ok": True, "total": 0, "page": positive_int(page, "页码"), "items": []}
+                        aid = int(found["id"])
+                res = await self.notebook.list_album_photos(
+                    scope,
+                    album_id=aid,
+                    uncategorized=uncat,
+                    query=query,
+                    owner_role=owner_role if owner_role in ("self", "master", "shared") else "",
+                    page=positive_int(page, "页码"),
+                    limit=12,
+                )
+                return {
+                    "ok": True,
+                    "total": res["total"],
+                    "page": res["page"],
+                    "items": [
+                        {k: p[k] for k in ("id", "title", "caption", "album_name", "tags", "owner_role", "taken_date", "name", "size")}
+                        for p in res["items"]
+                    ],
+                }
+            if act == "send":
+                photo = await self.notebook.get_album_photo(scope, positive_int(photo_id, "照片编号"))
+                path = self.notebook.files.path(photo["stored_name"])
+                if not path.is_file():
+                    raise NoteError("照片本地副本缺失，无法发送。")
+                await event.send(event.chain_result([Image.fromFileSystem(str(path))]))
+                return {"ok": True, "photo_id": photo["id"], "message": "相册照片已发送至当前聊天。"}
+
+            if not self.settings.auto_write_enabled:
+                raise NoteError("模型写入已关闭。")
+            if act == "create_album":
+                album, created = await self.notebook.create_album(
+                    scope, name=album_name, icon=icon or "🖼️", description=description
+                )
+                return {"ok": True, "created": created, "album": album}
+            if act == "save":
+                roots = await asyncio.to_thread(self._allowed_attachment_roots, event) if local_files else None
+                return await self.notebook.save_album_photos_from_event(
+                    event,
+                    album_name=album_name,
+                    title=title,
+                    caption=caption,
+                    tags=tags,
+                    owner_role=owner_role or "self",
+                    taken_date=taken_date,
+                    attachment_ids=attachment_ids,
+                    local_files=local_files,
+                    allowed_roots=roots,
+                )
+            if act == "update":
+                pid = positive_int(photo_id, "照片编号")
+                from .storage import _UNSET
+
+                aid: Any = _UNSET
+                if album_name:
+                    if album_name.strip() == "未分类":
+                        aid = 0
+                    else:
+                        alb, _ = await self.notebook.create_album(scope, name=album_name)
+                        aid = int(alb["id"])
+                updated = await self.notebook.update_album_photo(
+                    scope,
+                    pid,
+                    album_id=aid,
+                    title=title if title != "" else None,
+                    caption=caption if caption != "" else None,
+                    tags=tags,
+                    taken_date=taken_date if taken_date != "" else None,
+                )
+                return {
+                    "ok": True,
+                    "photo": {k: updated[k] for k in ("id", "title", "caption", "album_id", "album_name", "tags", "taken_date")},
+                }
+            raise NoteError("action 只能是 list_albums、create_album、save、search、update 或 send。")
+
+        return await self._tool(run)
+
     # --- 带锁秘密暗格（4 个严格物理隔离工具） ---
 
     @llm_tool(name="ll_secret_write")
@@ -965,7 +1101,7 @@ class LLNotes(Star):
                 c = ov["counts"]
                 lines = [
                     f"💎 {book_name}（直接聊天即可记/查/改，完整视图见后台「生活宝石匣」）",
-                    f"共 {c['total']} 条：小记 {c['note']} · 日记 {c['diary']} · 未完成清单 {c['open_tasks']} · 纪念日 {c['anchor']} · 本子 {c['books']} 个",
+                    f"共 {c['total']} 条：小记 {c['note']} · 日记 {c['diary']} · 未完成清单 {c['open_tasks']} · 纪念日 {c['anchor']} · 本子 {c['books']} 个 · 相册 {c.get('album_photos', 0)} 张",
                 ]
                 if locked["unlocked_count"]:
                     lines.append(f"💌 悄悄话分享：已解锁 {locked['unlocked_count']} 篇")

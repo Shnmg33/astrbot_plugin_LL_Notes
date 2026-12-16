@@ -33,7 +33,8 @@ from .config import (
     NoteError,
 )
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
+_UNSET = object()
 
 WISH_TAGS = frozenset({"约定", "想做", "待办", "计划", "想看", "愿望", "提醒", "清单", "todo", "wish", "待问", "商量"})
 WISH_HINT_RE = re.compile(r"(约定|想看|想去|想吃|想买|打算|下次|一起去|记得要|记得问|待办|计划|等.{0,10}问|找机会问|问一句|想问|商量)")
@@ -227,7 +228,7 @@ class NotebookStore:
                     self._create_v4_tables(conn)
                     self._init_fts(conn)
                     conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-            elif ver < SCHEMA_VERSION:
+            elif ver < 4:
                 # 安全事务重建 entries 以解除旧版 CHECK(kind IN ('note','diary')) 限制并补齐全部新表新列
                 conn.execute("PRAGMA foreign_keys=OFF")
                 try:
@@ -241,6 +242,13 @@ class NotebookStore:
                     raise
                 finally:
                     conn.execute("PRAGMA foreign_keys=ON")
+            elif ver < SCHEMA_VERSION:
+                # v4 -> v5 仅增量创建独立相册表，绝不重建已有 entries 表
+                conn.execute("PRAGMA foreign_keys=ON")
+                with conn:
+                    self._ensure_aux_tables(conn)
+                    self._init_fts(conn)
+                    conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             else:
                 conn.execute("PRAGMA foreign_keys=ON")
                 with conn:
@@ -326,6 +334,44 @@ class NotebookStore:
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS albums (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scope TEXT NOT NULL,
+                slug TEXT NOT NULL,
+                name TEXT NOT NULL,
+                icon TEXT NOT NULL DEFAULT '🖼️',
+                description TEXT NOT NULL DEFAULT '',
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(scope, slug)
+            );
+            CREATE INDEX IF NOT EXISTS idx_albums_scope
+                ON albums(scope, sort_order, id);
+
+            CREATE TABLE IF NOT EXISTS album_photos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scope TEXT NOT NULL,
+                album_id INTEGER REFERENCES albums(id) ON DELETE SET NULL,
+                owner TEXT NOT NULL DEFAULT '',
+                owner_role TEXT NOT NULL DEFAULT 'self' CHECK(owner_role IN ('self','master','shared')),
+                title TEXT NOT NULL DEFAULT '',
+                caption TEXT NOT NULL DEFAULT '',
+                tags TEXT NOT NULL DEFAULT '[]',
+                taken_date TEXT NOT NULL DEFAULT '',
+                name TEXT NOT NULL,
+                stored_name TEXT NOT NULL UNIQUE,
+                size INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                channel TEXT NOT NULL DEFAULT 'web',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_album_photos_scope
+                ON album_photos(scope, album_id, created_at DESC, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_album_photos_date
+                ON album_photos(scope, taken_date DESC, id DESC);
             """
         )
 
@@ -2212,7 +2258,9 @@ class NotebookStore:
                     "SELECT scope, COUNT(*) AS total, COUNT(deleted_at) AS deleted "
                     "FROM entries WHERE locked=0 AND scope NOT LIKE '%:self:locked' GROUP BY scope "
                     "UNION ALL SELECT scope, 0, 0 FROM session_settings WHERE scope NOT LIKE '%:self:locked' "
-                    "UNION ALL SELECT scope, 0, 0 FROM books WHERE scope NOT LIKE '%:self:locked'"
+                    "UNION ALL SELECT scope, 0, 0 FROM books WHERE scope NOT LIKE '%:self:locked' "
+                    "UNION ALL SELECT scope, 0, 0 FROM albums WHERE scope NOT LIKE '%:self:locked' "
+                    "UNION ALL SELECT scope, 0, 0 FROM album_photos WHERE scope NOT LIKE '%:self:locked'"
                     ") GROUP BY scope ORDER BY total DESC, scope"
                 )
             ]
@@ -2276,6 +2324,14 @@ class NotebookStore:
                 "SELECT COUNT(*) FROM entries WHERE scope=? AND locked=0 AND deleted_at IS NOT NULL",
                 (scope,),
             ).fetchone()[0]
+            album_photo_cnt = db.execute(
+                "SELECT COUNT(*) FROM album_photos WHERE scope=?",
+                (scope,),
+            ).fetchone()[0]
+            album_cnt = db.execute(
+                "SELECT COUNT(*) FROM albums WHERE scope=?",
+                (scope,),
+            ).fetchone()[0]
             recent_diaries = db.execute(
                 "SELECT id, title, substr(body,1,140) AS preview, diary_date, tags, updated_at "
                 "FROM entries WHERE scope=? AND locked=0 AND deleted_at IS NULL AND kind='diary' "
@@ -2298,6 +2354,8 @@ class NotebookStore:
                 **counts,
                 "open_tasks": int(open_task_cnt),
                 "books": len(books),
+                "albums": int(album_cnt),
+                "album_photos": int(album_photo_cnt),
                 "trash": int(trash_cnt),
                 "total": sum(counts.values()),
             },
@@ -2498,11 +2556,362 @@ class NotebookStore:
                 raise NoteError("当天已有新日记，请先处理冲突后再恢复旧日记。") from exc
 
     # ------------------------------------------------------------------ #
+    # 独立相册与子相册（仅放专门存进相册的图片，不与小记/日记附图混杂）
+    # ------------------------------------------------------------------ #
+
+    def list_albums(self, scope: str) -> list[dict[str, Any]]:
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT a.*, "
+                "(SELECT COUNT(*) FROM album_photos p WHERE p.album_id=a.id AND p.scope=a.scope) AS photo_count, "
+                "(SELECT p.id FROM album_photos p WHERE p.album_id=a.id AND p.scope=a.scope "
+                " ORDER BY p.taken_date DESC, p.created_at DESC, p.id DESC LIMIT 1) AS cover_photo_id "
+                "FROM albums a WHERE a.scope=? ORDER BY a.sort_order ASC, a.id ASC",
+                (scope,),
+            ).fetchall()
+            return [
+                {
+                    "id": int(r["id"]),
+                    "scope": r["scope"],
+                    "slug": r["slug"],
+                    "name": r["name"],
+                    "icon": r["icon"],
+                    "description": r["description"],
+                    "sort_order": int(r["sort_order"] or 0),
+                    "photo_count": int(r["photo_count"] or 0),
+                    "cover_photo_id": int(r["cover_photo_id"]) if r["cover_photo_id"] else 0,
+                    "created_at": r["created_at"],
+                    "updated_at": r["updated_at"],
+                }
+                for r in rows
+            ]
+
+    def get_album(self, scope: str, album_id: int) -> dict[str, Any]:
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT a.*, "
+                "(SELECT COUNT(*) FROM album_photos p WHERE p.album_id=a.id AND p.scope=a.scope) AS photo_count "
+                "FROM albums a WHERE a.scope=? AND a.id=?",
+                (scope, int(album_id)),
+            ).fetchone()
+            if not row:
+                raise NoteError("这个子相册不存在，或不属于当前会话。")
+            return {
+                "id": int(row["id"]),
+                "scope": row["scope"],
+                "slug": row["slug"],
+                "name": row["name"],
+                "icon": row["icon"],
+                "description": row["description"],
+                "photo_count": int(row["photo_count"] or 0),
+                "created_at": row["created_at"],
+                "updated_at": row["updated_at"],
+            }
+
+    def find_album_by_name(self, scope: str, name_or_slug: str) -> dict[str, Any] | None:
+        raw = str(name_or_slug or "").strip()
+        if not raw:
+            return None
+        slug = self._slugify(raw)
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT a.*, "
+                "(SELECT COUNT(*) FROM album_photos p WHERE p.album_id=a.id AND p.scope=a.scope) AS photo_count "
+                "FROM albums a WHERE a.scope=? AND (a.slug=? OR lower(a.name)=lower(?)) LIMIT 1",
+                (scope, slug, raw),
+            ).fetchone()
+            if not row:
+                return None
+            return {
+                "id": int(row["id"]),
+                "scope": row["scope"],
+                "slug": row["slug"],
+                "name": row["name"],
+                "icon": row["icon"],
+                "description": row["description"],
+                "photo_count": int(row["photo_count"] or 0),
+                "created_at": row["created_at"],
+                "updated_at": row["updated_at"],
+            }
+
+    def create_album(
+        self,
+        scope: str,
+        *,
+        name: str,
+        icon: str = "🖼️",
+        description: str = "",
+        now: datetime,
+        max_albums: int = 50,
+    ) -> tuple[dict[str, Any], bool]:
+        clean_name = str(name or "").strip()[:40]
+        if not clean_name:
+            raise NoteError("子相册名称不能为空。")
+        existing = self.find_album_by_name(scope, clean_name)
+        if existing:
+            return existing, False
+        slug = self._slugify(clean_name)
+        ts = now.isoformat()
+        with self.connect() as db:
+            cnt = int(db.execute("SELECT COUNT(*) FROM albums WHERE scope=?", (scope,)).fetchone()[0])
+            if cnt >= max_albums:
+                raise NoteError(f"当前会话最多创建 {max_albums} 个子相册，请复用或整理已有相册。")
+            cur = db.execute(
+                "INSERT INTO albums(scope,slug,name,icon,description,sort_order,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                (scope, slug, clean_name, (icon or "🖼️")[:8], str(description or "")[:200], cnt, ts, ts),
+            )
+            aid = int(cur.lastrowid)
+        return self.get_album(scope, aid), True
+
+    def update_album(
+        self,
+        scope: str,
+        album_id: int,
+        *,
+        name: str | None = None,
+        icon: str | None = None,
+        description: str | None = None,
+        now: datetime,
+    ) -> dict[str, Any]:
+        cur = self.get_album(scope, album_id)
+        new_name = str(name).strip()[:40] if name is not None else cur["name"]
+        if not new_name:
+            raise NoteError("子相册名称不能为空。")
+        new_slug = self._slugify(new_name)
+        new_icon = (str(icon).strip()[:8] or "🖼️") if icon is not None else cur["icon"]
+        new_desc = str(description).strip()[:200] if description is not None else cur["description"]
+        with self.connect() as db:
+            dup = db.execute(
+                "SELECT id FROM albums WHERE scope=? AND slug=? AND id!=?",
+                (scope, new_slug, int(album_id)),
+            ).fetchone()
+            if dup:
+                raise NoteError(f"已存在名为「{new_name}」的子相册。")
+            db.execute(
+                "UPDATE albums SET slug=?, name=?, icon=?, description=?, updated_at=? WHERE scope=? AND id=?",
+                (new_slug, new_name, new_icon, new_desc, now.isoformat(), scope, int(album_id)),
+            )
+        return self.get_album(scope, album_id)
+
+    def delete_album(self, scope: str, album_id: int) -> dict[str, Any]:
+        """删除子相册，内部照片安全保留并自动归入「未分类」。"""
+        album = self.get_album(scope, album_id)
+        with self.connect() as db:
+            moved = int(
+                db.execute(
+                    "UPDATE album_photos SET album_id=NULL WHERE scope=? AND album_id=?",
+                    (scope, int(album_id)),
+                ).rowcount
+                or 0
+            )
+            db.execute("DELETE FROM albums WHERE scope=? AND id=?", (scope, int(album_id)))
+        return {"deleted": True, "id": int(album_id), "name": album["name"], "moved_photos": moved}
+
+    def add_album_photo(
+        self,
+        scope: str,
+        *,
+        album_id: int | None = None,
+        owner: str = "",
+        owner_role: str = "self",
+        title: str = "",
+        caption: str = "",
+        tags: list[str] | None = None,
+        taken_date: str = "",
+        item: dict[str, Any],
+        channel: str = "web",
+        now: datetime,
+    ) -> dict[str, Any]:
+        clean_role = owner_role if owner_role in OWNER_ROLES else "self"
+        clean_album_id = int(album_id) if album_id else None
+        if clean_album_id is not None:
+            self.get_album(scope, clean_album_id)
+        ts = now.isoformat()
+        day = str(taken_date or "").strip()[:10] or now.date().isoformat()
+        clean_tags = list(dict.fromkeys(str(t).strip()[:40] for t in (tags or ()) if str(t).strip()))[:20]
+        clean_title = str(title or "").strip()[:120] or Path(str(item.get("name") or "照片")).stem[:80] or "照片"
+        clean_caption = str(caption or "").strip()[:2000]
+        with self.connect() as db:
+            cur = db.execute(
+                "INSERT INTO album_photos(scope,album_id,owner,owner_role,title,caption,tags,taken_date,"
+                "name,stored_name,size,sha256,channel,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    scope,
+                    clean_album_id,
+                    str(owner or ""),
+                    clean_role,
+                    clean_title,
+                    clean_caption,
+                    json.dumps(clean_tags, ensure_ascii=False),
+                    day,
+                    item["name"],
+                    item["stored_name"],
+                    int(item["size"]),
+                    item["sha256"],
+                    str(channel or "web")[:24],
+                    ts,
+                    ts,
+                ),
+            )
+            pid = int(cur.lastrowid)
+            if clean_album_id is not None:
+                db.execute("UPDATE albums SET updated_at=? WHERE id=?", (ts, clean_album_id))
+        return self.get_album_photo(scope, pid)
+
+    @staticmethod
+    def _photo_row(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": int(row["id"]),
+            "scope": row["scope"],
+            "album_id": int(row["album_id"]) if row["album_id"] is not None else 0,
+            "album_name": str(row["album_name"] or ""),
+            "album_icon": str(row["album_icon"] or ""),
+            "owner": row["owner"],
+            "owner_role": row["owner_role"],
+            "title": row["title"],
+            "caption": row["caption"],
+            "tags": json.loads(row["tags"] or "[]"),
+            "taken_date": row["taken_date"],
+            "name": row["name"],
+            "stored_name": row["stored_name"],
+            "size": int(row["size"]),
+            "channel": row["channel"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def get_album_photo(self, scope: str, photo_id: int) -> dict[str, Any]:
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT p.*, a.name AS album_name, a.icon AS album_icon "
+                "FROM album_photos p LEFT JOIN albums a ON p.album_id=a.id "
+                "WHERE p.scope=? AND p.id=?",
+                (scope, int(photo_id)),
+            ).fetchone()
+            if not row:
+                raise NoteError("这张相册照片不存在，或不属于当前会话。")
+            return self._photo_row(row)
+
+    def list_album_photos(
+        self,
+        scope: str,
+        *,
+        album_id: int | None = None,
+        uncategorized: bool = False,
+        query: str = "",
+        tag: str = "",
+        owner_role: str = "",
+        page: int = 1,
+        limit: int = 36,
+    ) -> dict[str, Any]:
+        page = max(1, int(page or 1))
+        limit = max(1, min(60, int(limit or 36)))
+        clauses = ["p.scope=?"]
+        params: list[Any] = [scope]
+        if uncategorized:
+            clauses.append("p.album_id IS NULL")
+        elif album_id:
+            clauses.append("p.album_id=?")
+            params.append(int(album_id))
+        if owner_role in OWNER_ROLES:
+            clauses.append("p.owner_role=?")
+            params.append(owner_role)
+        if tag:
+            like = f'%"{_escape_like(tag)}"%'
+            clauses.append("p.tags LIKE ? ESCAPE '\\'")
+            params.append(like)
+        if query:
+            for term in [t for t in str(query).strip().split() if t][:6]:
+                like = f"%{_escape_like(term)}%"
+                clauses.append(
+                    "(p.title LIKE ? ESCAPE '\\' OR p.caption LIKE ? ESCAPE '\\' "
+                    "OR p.tags LIKE ? ESCAPE '\\' OR p.name LIKE ? ESCAPE '\\')"
+                )
+                params.extend([like, like, like, like])
+        where_sql = " AND ".join(clauses)
+        with self.connect() as db:
+            total = int(db.execute(f"SELECT COUNT(*) FROM album_photos p WHERE {where_sql}", params).fetchone()[0])
+            uncat_cnt = int(
+                db.execute("SELECT COUNT(*) FROM album_photos WHERE scope=? AND album_id IS NULL", (scope,)).fetchone()[0]
+            )
+            all_cnt = int(db.execute("SELECT COUNT(*) FROM album_photos WHERE scope=?", (scope,)).fetchone()[0])
+            rows = db.execute(
+                "SELECT p.*, a.name AS album_name, a.icon AS album_icon "
+                f"FROM album_photos p LEFT JOIN albums a ON p.album_id=a.id WHERE {where_sql} "
+                "ORDER BY p.taken_date DESC, p.created_at DESC, p.id DESC LIMIT ? OFFSET ?",
+                [*params, limit, (page - 1) * limit],
+            ).fetchall()
+        return {
+            "total": total,
+            "all_count": all_cnt,
+            "uncategorized_count": uncat_cnt,
+            "page": page,
+            "limit": limit,
+            "items": [self._photo_row(r) for r in rows],
+        }
+
+    def update_album_photo(
+        self,
+        scope: str,
+        photo_id: int,
+        *,
+        album_id: Any = _UNSET,
+        title: str | None = None,
+        caption: str | None = None,
+        tags: list[str] | None = None,
+        owner_role: str | None = None,
+        taken_date: str | None = None,
+        now: datetime,
+    ) -> dict[str, Any]:
+        cur = self.get_album_photo(scope, photo_id)
+        new_album_id = cur["album_id"] or None
+        if album_id is not _UNSET:
+            if album_id in (None, 0, ""):
+                new_album_id = None
+            else:
+                self.get_album(scope, int(album_id))
+                new_album_id = int(album_id)
+        new_title = str(title).strip()[:120] if title is not None else cur["title"]
+        new_caption = str(caption).strip()[:2000] if caption is not None else cur["caption"]
+        new_tags = (
+            list(dict.fromkeys(str(t).strip()[:40] for t in tags if str(t).strip()))[:20]
+            if tags is not None
+            else cur["tags"]
+        )
+        new_role = owner_role if (owner_role in OWNER_ROLES) else cur["owner_role"]
+        new_date = str(taken_date).strip()[:10] if taken_date is not None else cur["taken_date"]
+        with self.connect() as db:
+            db.execute(
+                "UPDATE album_photos SET album_id=?, title=?, caption=?, tags=?, owner_role=?, taken_date=?, updated_at=? "
+                "WHERE scope=? AND id=?",
+                (
+                    new_album_id,
+                    new_title,
+                    new_caption,
+                    json.dumps(new_tags, ensure_ascii=False),
+                    new_role,
+                    new_date or cur["taken_date"],
+                    now.isoformat(),
+                    scope,
+                    int(photo_id),
+                ),
+            )
+        return self.get_album_photo(scope, photo_id)
+
+    def delete_album_photo(self, scope: str, photo_id: int) -> dict[str, Any]:
+        photo = self.get_album_photo(scope, photo_id)
+        with self.connect() as db:
+            db.execute("DELETE FROM album_photos WHERE scope=? AND id=?", (scope, int(photo_id)))
+        return photo
+
+    # ------------------------------------------------------------------ #
     # 数据格式化（仅管理后台与管理员命令调用，绝不开放给模型工具）
     # ------------------------------------------------------------------ #
 
     def format_scope(self, scope: str) -> dict[str, Any]:
-        """彻底清空指定会话的全部公开记录、回收站、自定义本子、修订留痕、附件索引与会话策略。"""
+        """彻底清空指定会话的全部公开记录、回收站、自定义本子、相册与照片、修订留痕、附件索引与会话策略。"""
         clean_scope = str(scope or "").strip()
         if not clean_scope:
             raise NoteError("请指定要清空的会话。")
@@ -2516,14 +2925,14 @@ class NotebookStore:
                 ).fetchall()
             ]
             if entry_ids:
-                stored_names = [
+                stored_names.extend(
                     str(r[0])
                     for r in db.execute(
                         "SELECT stored_name FROM attachments "
                         "WHERE entry_id IN (SELECT id FROM entries WHERE scope=? AND locked=0)",
                         (clean_scope,),
                     ).fetchall()
-                ]
+                )
                 if self.fts_enabled:
                     db.execute(
                         "DELETE FROM entries_fts "
@@ -2554,19 +2963,32 @@ class NotebookStore:
             revisions_deleted = int(rev_cur.rowcount or 0)
             db.execute("DELETE FROM entries WHERE scope=? AND locked=0", (clean_scope,))
             books_deleted = int(db.execute("DELETE FROM books WHERE scope=?", (clean_scope,)).rowcount or 0)
+
+            photo_names = [
+                str(r[0])
+                for r in db.execute(
+                    "SELECT stored_name FROM album_photos WHERE scope=?",
+                    (clean_scope,),
+                ).fetchall()
+            ]
+            stored_names.extend(photo_names)
+            photos_deleted = int(db.execute("DELETE FROM album_photos WHERE scope=?", (clean_scope,)).rowcount or 0)
+            albums_deleted = int(db.execute("DELETE FROM albums WHERE scope=?", (clean_scope,)).rowcount or 0)
             db.execute("DELETE FROM session_settings WHERE scope=?", (clean_scope,))
         return {
             "mode": "scope",
             "scope": clean_scope,
             "entries_deleted": len(entry_ids),
             "books_deleted": books_deleted,
+            "albums_deleted": albums_deleted,
+            "photos_deleted": photos_deleted,
             "revisions_deleted": revisions_deleted,
             "attachments_deleted": len(stored_names),
             "stored_names": stored_names,
         }
 
     def format_all(self) -> dict[str, Any]:
-        """彻底格式化整个生活宝石匣（全部会话、本子、附件、修订留痕、会话策略与悄悄话带锁暗格）。
+        """彻底格式化整个生活宝石匣（全部会话、本子、相册与照片、附件、修订留痕、会话策略与悄悄话带锁暗格）。
 
         保留 kv_meta 中的历史迁移标记（migrated_*），防止重载后旧版跨插件历史数据复活。
         返回值不暴露任何带锁条目数量。
@@ -2574,6 +2996,8 @@ class NotebookStore:
         with self.connect() as db:
             entries_deleted = int(db.execute("SELECT COUNT(*) FROM entries WHERE locked=0").fetchone()[0])
             books_deleted = int(db.execute("SELECT COUNT(*) FROM books").fetchone()[0])
+            albums_deleted = int(db.execute("SELECT COUNT(*) FROM albums").fetchone()[0])
+            photos_deleted = int(db.execute("SELECT COUNT(*) FROM album_photos").fetchone()[0])
             revisions_deleted = int(db.execute("SELECT COUNT(*) FROM entry_revisions WHERE locked=0").fetchone()[0])
             attachments_deleted = int(db.execute("SELECT COUNT(*) FROM attachments").fetchone()[0])
 
@@ -2582,6 +3006,8 @@ class NotebookStore:
             db.execute("DELETE FROM writes")
             db.execute("DELETE FROM entries")
             db.execute("DELETE FROM books")
+            db.execute("DELETE FROM album_photos")
+            db.execute("DELETE FROM albums")
             db.execute("DELETE FROM session_settings")
             if self.fts_enabled:
                 db.execute("DELETE FROM entries_fts")
@@ -2591,7 +3017,7 @@ class NotebookStore:
             ).fetchone()
             if has_seq:
                 db.execute(
-                    "DELETE FROM sqlite_sequence WHERE name IN ('entries','books','attachments','writes','entry_revisions')"
+                    "DELETE FROM sqlite_sequence WHERE name IN ('entries','books','albums','album_photos','attachments','writes','entry_revisions')"
                 )
 
         # 在事务外执行 VACUUM 回收磁盘空间
@@ -2608,6 +3034,8 @@ class NotebookStore:
             "mode": "all",
             "entries_deleted": entries_deleted,
             "books_deleted": books_deleted,
+            "albums_deleted": albums_deleted,
+            "photos_deleted": photos_deleted,
             "revisions_deleted": revisions_deleted,
             "attachments_deleted": attachments_deleted,
             "locked_cleared": True,

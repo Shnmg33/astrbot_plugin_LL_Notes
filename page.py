@@ -8,7 +8,7 @@ from typing import Any, Callable
 from astrbot.api import logger
 from astrbot.api.web import request
 
-from .attachments import image_suffix
+from .attachments import image_suffix, make_image_thumbnail, mime_for_image_header
 from .config import (
     ANCHOR_REPEATS,
     ANCHOR_SUBTYPES,
@@ -30,7 +30,7 @@ from .service import (
     validate_fields_schema,
     validate_text,
 )
-from .storage import compute_anchor_state
+from .storage import _UNSET, compute_anchor_state
 
 
 class NotesPage:
@@ -96,6 +96,15 @@ class NotesPage:
             ("book_create", self.book_create, "POST"),
             ("book_update", self.book_update, "POST"),
             ("book_summary", self.book_summary, "POST"),
+            ("albums_list", self.albums_list, "POST"),
+            ("album_create", self.album_create, "POST"),
+            ("album_update", self.album_update, "POST"),
+            ("album_delete", self.album_delete, "POST"),
+            ("album_photos", self.album_photos, "POST"),
+            ("album_photo_upload", self.album_photo_upload, "POST"),
+            ("album_photo_update", self.album_photo_update, "POST"),
+            ("album_photo_delete", self.album_photo_delete, "POST"),
+            ("album_photo_data", self.album_photo_data, "POST"),
             ("locked_summary", self.locked_summary, "GET"),
             ("locked_unlocked_list", self.locked_unlocked_list, "POST"),
             ("locked_unlocked_read", self.locked_unlocked_read, "POST"),
@@ -667,6 +676,179 @@ class NotesPage:
                 raise NoteError("格式化模式无效，只能是 scope 或 all。")
             await asyncio.to_thread(self._notify_mutated)
             return res
+
+        return await self.run(operation)
+
+    # ------------------------------------------------------------------ #
+    # 独立相册与子相册 Web API
+    # ------------------------------------------------------------------ #
+
+    async def albums_list(self):
+        async def operation():
+            _, scope, _ = await self.filters()
+            items = await self.notebook.list_albums(scope)
+            summary = await self.notebook.list_album_photos(scope, page=1, limit=1)
+            return {
+                "items": items,
+                "all_count": summary["all_count"],
+                "uncategorized_count": summary["uncategorized_count"],
+            }
+
+        return await self.run(operation)
+
+    async def album_create(self):
+        async def operation():
+            data, scope, _ = await self.filters()
+            album, created = await self.notebook.create_album(
+                scope,
+                name=validate_text(data.get("name"), "子相册名称", 40, required=True),
+                icon=validate_text(data.get("icon") or "🖼️", "图标", 8) or "🖼️",
+                description=validate_text(data.get("description") or "", "简介", 200),
+            )
+            return {"album": album, "created": created}
+
+        return await self.run(operation)
+
+    async def album_update(self):
+        async def operation():
+            data, scope, _ = await self.filters()
+            album_id = positive_int(data.get("album_id"), "子相册编号")
+            album = await self.notebook.update_album(
+                scope,
+                album_id,
+                name=validate_text(data["name"], "子相册名称", 40, True) if "name" in data else None,
+                icon=validate_text(data["icon"], "图标", 8) if "icon" in data else None,
+                description=validate_text(data["description"], "简介", 200) if "description" in data else None,
+            )
+            return {"album": album}
+
+        return await self.run(operation)
+
+    async def album_delete(self):
+        async def operation():
+            data, scope, _ = await self.filters()
+            album_id = positive_int(data.get("album_id"), "子相册编号")
+            return await self.notebook.delete_album(scope, album_id)
+
+        return await self.run(operation)
+
+    async def album_photos(self):
+        async def operation():
+            data, scope, _ = await self.filters()
+            album_id = positive_int(data["album_id"], "子相册编号") if data.get("album_id") else None
+            uncategorized = bool(data.get("uncategorized", False))
+            query = validate_text(data.get("query") or "", "关键词", 200)
+            tag = validate_text(data.get("tag") or "", "标签", 40)
+            owner_role = validate_text(data.get("owner_role") or "", "归属", 16)
+            page = positive_int(data.get("page", 1), "页码")
+            limit = int(data.get("limit", 36))
+            return await self.notebook.list_album_photos(
+                scope,
+                album_id=album_id,
+                uncategorized=uncategorized,
+                query=query,
+                tag=tag,
+                owner_role=owner_role,
+                page=page,
+                limit=limit,
+            )
+
+        return await self.run(operation)
+
+    async def album_photo_upload(self):
+        async def operation():
+            data, scope, _ = await self.filters()
+            filename = validate_text(data.get("filename"), "文件名", 160, required=True)
+            b64 = data.get("content_base64")
+            if not isinstance(b64, str) or not b64.strip():
+                raise NoteError("缺少上传图片内容。")
+            max_b64_len = ((int(self.notebook.settings.max_attachment_mb) * 1024 * 1024 + 2) // 3) * 4 + 16
+            if len(b64) > max_b64_len:
+                raise NoteError(f"单张图片不能超过 {self.notebook.settings.max_attachment_mb} MiB。")
+            try:
+                raw_bytes = base64.b64decode(b64, validate=True)
+            except Exception as exc:
+                raise NoteError("上传图片编码无效。") from exc
+            album_id = positive_int(data["album_id"], "子相册编号") if data.get("album_id") else None
+            return await self.notebook.upload_web_album_photo(
+                scope,
+                filename=filename,
+                raw_bytes=raw_bytes,
+                album_id=album_id,
+                title=validate_text(data.get("title") or "", "标题", 120),
+                caption=validate_text(data.get("caption") or "", "配文", 2000),
+                tags=string_list(data.get("tags"), "标签", 20, 40),
+                owner_role=validate_text(data.get("owner_role") or "master", "归属", 16).lower(),
+                taken_date=validate_day(data["taken_date"]) if data.get("taken_date") else "",
+            )
+
+        return await self.run(operation)
+
+    async def album_photo_update(self):
+        async def operation():
+            data, scope, _ = await self.filters()
+            photo_id = positive_int(data.get("id"), "照片编号")
+            album_id = _UNSET
+            if "album_id" in data:
+                album_id = positive_int(data["album_id"], "子相册编号") if data.get("album_id") else 0
+            return await self.notebook.update_album_photo(
+                scope,
+                photo_id,
+                album_id=album_id,
+                title=validate_text(data["title"], "标题", 120) if "title" in data else None,
+                caption=validate_text(data["caption"], "配文", 2000) if "caption" in data else None,
+                tags=string_list(data["tags"], "标签", 20, 40) if "tags" in data else None,
+                owner_role=validate_text(data["owner_role"], "归属", 16).lower() if "owner_role" in data else None,
+                taken_date=validate_day(data["taken_date"]) if data.get("taken_date") else ("" if "taken_date" in data else None),
+            )
+
+        return await self.run(operation)
+
+    async def album_photo_delete(self):
+        async def operation():
+            data, scope, _ = await self.filters()
+            photo_id = positive_int(data.get("id"), "照片编号")
+            return await self.notebook.delete_album_photo(scope, photo_id)
+
+        return await self.run(operation)
+
+    def _read_album_photo_data(self, scope: str, photo_id: int, thumb: bool, offset: int) -> dict[str, Any]:
+        photo = self.notebook.store.get_album_photo(scope, photo_id)
+        path = self.notebook.files.path(photo["stored_name"])
+        if not path.is_file():
+            raise NoteError("照片本地文件已找不到。")
+        if thumb:
+            raw, mime = make_image_thumbnail(path, max_side=480)
+            return {
+                "chunk": base64.b64encode(raw).decode("ascii"),
+                "mime": mime,
+                "next": len(raw),
+                "size": len(raw),
+                "thumb": True,
+            }
+        with path.open("rb") as file:
+            header = file.read(16)
+            file.seek(offset)
+            chunk = file.read(512 * 1024)
+        if offset > photo["size"] or len(chunk) != min(512 * 1024, photo["size"] - offset):
+            raise NoteError("照片大小与记录不符。")
+        return {
+            "chunk": base64.b64encode(chunk).decode("ascii"),
+            "mime": mime_for_image_header(header),
+            "next": offset + len(chunk),
+            "size": photo["size"],
+            "thumb": False,
+        }
+
+    async def album_photo_data(self):
+        async def operation():
+            data, scope, _ = await self.filters()
+            photo_id = positive_int(data.get("id"), "照片编号")
+            thumb = bool(data.get("thumb", True))
+            offset = data.get("offset", 0)
+            if type(offset) is not int or offset < 0:
+                raise NoteError("偏移量无效。")
+            return await asyncio.to_thread(self._read_album_photo_data, scope, photo_id, thumb, offset)
 
         return await self.run(operation)
 

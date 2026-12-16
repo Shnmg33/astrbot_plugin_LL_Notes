@@ -399,7 +399,46 @@ def image_suffix(header):
         return ".gif"
     if header.startswith(b"RIFF") and header[8:12] == b"WEBP":
         return ".webp"
+    if header.startswith(b"BM"):
+        return ".bmp"
     return ""
+
+
+def mime_for_image_header(header: bytes) -> str:
+    sfx = image_suffix(header)
+    return {
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".gif": "image/gif",
+        ".webp": "image/webp",
+        ".bmp": "image/bmp",
+    }.get(sfx, "application/octet-stream")
+
+
+def make_image_thumbnail(path: Path, *, max_side: int = 480) -> tuple[bytes, str]:
+    """为相册网格生成轻量缩略图（优先用 Pillow + EXIF 校正；缺失或小图则平滑回退原图）。"""
+    raw = path.read_bytes()
+    header = raw[:16]
+    orig_mime = mime_for_image_header(header)
+    # 小图或小于 1.2 MiB 的动图直接返回，兼顾速度与动图展示
+    if len(raw) <= 100 * 1024 or (orig_mime == "image/gif" and len(raw) <= 1200 * 1024):
+        return raw, orig_mime
+    try:
+        from io import BytesIO
+        from PIL import Image, ImageOps
+
+        with Image.open(BytesIO(raw)) as im:
+            im = ImageOps.exif_transpose(im)
+            if im.width <= max_side and im.height <= max_side and len(raw) <= 350 * 1024:
+                return raw, orig_mime
+            im.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+            out = BytesIO()
+            if im.mode not in ("RGB", "RGBA"):
+                im = im.convert("RGBA" if "A" in im.getbands() else "RGB")
+            im.save(out, format="WEBP", quality=82, method=4)
+            return out.getvalue(), "image/webp"
+    except Exception:
+        return raw, orig_mime
 
 
 class AttachmentStore:
